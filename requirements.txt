@@ -1,0 +1,16 @@
+# Phase 1
+python-dotenv>=1.0
+Pillow>=10.0
+psutil>=5.9
+# Phase 2+ (installed as each phase is built)
+groq>=0.11
+sounddevice>=0.4
+# numpy>=1.26
+edge-tts>=6.1
+pygame>=2.5
+openwakeword>=0.6
+numpy>=1.26
+# faster-whisper>=1.0   # optional local STT fallback
+# pyautogui>=0.9
+# pytest>=8.0
+pycaw>=20230407; sys_platform == "win32"   # exact volume control (Core Audio)

@@ -1,0 +1,77 @@
+{
+  "chrome": {
+    "aliases": [
+      "google chrome",
+      "browser",
+      "chrome browser"
+    ],
+    "paths": [
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+      "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"
+    ],
+    "process": "chrome.exe"
+  },
+  "vscode": {
+    "aliases": [
+      "vs code",
+      "visual studio code",
+      "code",
+      "vscode"
+    ],
+    "paths": [
+      "%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe",
+      "C:\\Program Files\\Microsoft VS Code\\Code.exe"
+    ],
+    "process": "Code.exe"
+  },
+  "notepad": {
+    "aliases": [
+      "note pad"
+    ],
+    "paths": [
+      "notepad.exe"
+    ],
+    "process": "notepad.exe"
+  },
+  "calculator": {
+    "aliases": [
+      "calc"
+    ],
+    "paths": [
+      "calc.exe"
+    ],
+    "process": "CalculatorApp.exe"
+  },
+  "file explorer": {
+    "aliases": [
+      "explorer",
+      "files",
+      "windows explorer"
+    ],
+    "paths": [
+      "explorer.exe"
+    ],
+    "process": "explorer.exe",
+    "closable": false
+  },
+  "command prompt": {
+    "aliases": [
+      "cmd",
+      "terminal",
+      "command line"
+    ],
+    "paths": [
+      "cmd.exe"
+    ],
+    "process": "cmd.exe"
+  },
+  "spotify": {
+    "aliases": [],
+    "paths": [
+      "%APPDATA%\\Spotify\\Spotify.exe"
+    ],
+    "process": "Spotify.exe",
+    "single_instance": true
+  }
+}
