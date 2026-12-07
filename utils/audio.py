@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import io
+import queue
 import threading
+import time
 import wave
 from array import array
 from enum import Enum
@@ -94,27 +96,87 @@ class SilenceDetector:
         return Verdict.CONTINUE
 
 
+class StreamTimeout(Exception):
+    """No audio frame arrived within the read timeout."""
+
+
+class StreamStalled(RuntimeError):
+    """The microphone stream stopped delivering audio."""
+
+
+class QueueStream:
+    """Callback-based mic stream whose read() times out instead of blocking forever."""
+
+    def __init__(self, device=None, read_timeout: float = 0.25) -> None:
+        self._device, self._read_timeout = device, read_timeout
+        self._q: queue.Queue = queue.Queue(maxsize=100)
+        self._stream = None
+
+    def _callback(self, indata, frames, time_info, status) -> None:
+        try:
+            self._q.put_nowait(bytes(indata))
+        except queue.Full:
+            pass  # drop audio rather than block the audio thread
+
+    def __enter__(self):
+        try:
+            import sounddevice as sd
+        except (ImportError, OSError) as exc:  # OSError: PortAudio library missing
+            raise MicrophoneError("The audio library isn't available. Please run pip install sounddevice.") from exc
+        try:
+            self._stream = sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
+                                             blocksize=FRAME_SAMPLES, device=self._device,
+                                             callback=self._callback)
+            self._stream.start()
+        except Exception as exc:
+            self._close()
+            raise MicrophoneError("I couldn't access your microphone. Please check it is connected and allowed in Windows privacy settings.") from exc
+        return self
+
+    def read(self, n: int):
+        try:
+            return self._q.get(timeout=self._read_timeout), False
+        except queue.Empty:
+            raise StreamTimeout() from None
+
+    def _close(self) -> None:
+        st, self._stream = self._stream, None
+        if st is not None:
+            for fn in (st.abort, st.close):
+                try:
+                    fn()
+                except Exception:
+                    pass
+
+    def __exit__(self, *exc) -> None:
+        self._close()
+
+
 def record_utterance(cancel: threading.Event | None = None,
                      on_level: Callable[[float], None] | None = None,
                      detector: SilenceDetector | None = None,
-                     device: int | str | None = None) -> bytes | None:
+                     device: int | str | None = None,
+                     stream_factory: Callable[[], object] | None = None,
+                     stall_s: float = 2.0) -> bytes | None:
     """Record until the user stops speaking.
 
     Returns 16 kHz mono PCM, or None if nothing was said / cancelled.
-    Raises MicrophoneError if no usable microphone exists.
+    Raises MicrophoneError if there is no usable microphone or it stops responding.
     """
-    try:
-        import sounddevice as sd
-    except (ImportError, OSError) as exc:  # OSError: PortAudio library missing
-        raise MicrophoneError("The audio library isn't available. Please run pip install sounddevice.") from exc
-
     det = detector or SilenceDetector()
     chunks: list[bytes] = []
+    factory = stream_factory or (lambda: QueueStream(device))
     try:
-        with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                               blocksize=FRAME_SAMPLES, device=device) as stream:
+        with factory() as stream:
+            last_frame = time.monotonic()
             while not (cancel and cancel.is_set()):
-                data, overflowed = stream.read(FRAME_SAMPLES)
+                try:
+                    data, _overflow = stream.read(FRAME_SAMPLES)
+                except StreamTimeout:
+                    if time.monotonic() - last_frame > stall_s:
+                        raise MicrophoneError("My microphone stopped responding. Please check it and try again.") from None
+                    continue
+                last_frame = time.monotonic()
                 frame = bytes(data)
                 chunks.append(frame)
                 level = rms(frame)
@@ -125,8 +187,8 @@ def record_utterance(cancel: threading.Event | None = None,
                     return None
                 if verdict in (Verdict.DONE, Verdict.TIMEOUT):
                     return b"".join(chunks) if det.heard_speech else None
-    except sd.PortAudioError as exc:
-        raise MicrophoneError("I couldn't access your microphone. Please check it is connected and allowed in Windows privacy settings.") from exc
+    except MicrophoneError:
+        raise
     except Exception as exc:
         if exc.__class__.__name__ == "PortAudioError":
             raise MicrophoneError("I couldn't access your microphone.") from exc

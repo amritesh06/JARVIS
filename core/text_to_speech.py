@@ -11,6 +11,7 @@ from typing import Callable
 from utils.logger import get_logger
 
 log = get_logger("tts")
+SYNTH_TIMEOUT_S = 15.0
 
 
 class TTSError(RuntimeError):
@@ -24,7 +25,7 @@ def _edge_synthesize(text: str, voice: str, rate: str, path: str) -> None:
         raise TTSError("edge-tts isn't installed.") from exc
 
     async def _go() -> None:
-        await edge_tts.Communicate(text, voice, rate=rate).save(path)
+        await asyncio.wait_for(edge_tts.Communicate(text, voice, rate=rate).save(path), timeout=SYNTH_TIMEOUT_S)
 
     try:
         asyncio.run(_go())

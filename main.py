@@ -30,6 +30,12 @@ def _demo_cycle(popup) -> None:
     popup.hide()
 
 
+def _call(holder: dict, method: str, *args):
+    """Call an Assistant method if it exists yet (the UI can fire before startup finishes)."""
+    target = holder.get("assistant")
+    return getattr(target, method)(*args) if target else None
+
+
 def main() -> int:
     log = setup_logging()
     if not single_instance.acquire():
@@ -62,26 +68,26 @@ def main() -> int:
             return 0
 
         holder: dict = {}
-        popup = JarvisPopup(on_cancel=lambda: holder["assistant"].cancel(),
-                            on_manual_activate=lambda: holder["assistant"].activate("popup-key"))
+        popup = JarvisPopup(on_cancel=lambda: _call(holder, "cancel"),
+                            on_manual_activate=lambda: _call(holder, "activate", "popup-key"))
         if "--demo" in sys.argv:
             threading.Thread(target=_demo_cycle, args=(popup,), daemon=True).start()
             popup.run()
             return 0
 
         speaker = Speaker(s.voice_name, s.voice_rate)
-        detector = WakeWordDetector(on_detect=lambda: holder["assistant"].activate("wake"), wake_word=s.wake_word,
+        detector = WakeWordDetector(on_detect=lambda: _call(holder, "activate", "wake"), wake_word=s.wake_word,
                                     sensitivity=s.wake_sensitivity, gain=s.wake_gain, device=device,
-                                    on_error=lambda msg: holder["assistant"].notify(msg))
+                                    on_error=lambda msg: _call(holder, "notify", msg))
         registry = build_default_registry()
         brain = Brain(s.groq_api_key, s.groq_model, registry,
-                      on_execute=lambda msg: popup.set_state(State.EXECUTING, msg))
+                      on_execute=lambda msg: _call(holder, "show_executing", msg))
         log.info("Loaded %d tools: %s", len(registry), ", ".join(registry.names()))
         assistant = Assistant(popup, detector, Transcriber(s.groq_api_key), speaker, handler=brain,
                               on_exit=popup.quit, record=functools.partial(record_utterance, device=device))
         holder["assistant"] = assistant
         hotkey = GlobalHotkey(lambda: assistant.activate("hotkey"))
-        components.update(detector=detector, hotkey=hotkey, speaker=speaker)
+        components.update(assistant=assistant, detector=detector, hotkey=hotkey, speaker=speaker)
 
         if not hotkey.start():
             log.warning("Global Ctrl+Space unavailable; it only works while the popup has focus")
@@ -89,9 +95,9 @@ def main() -> int:
         log.info("JARVIS is standing by. Say '%s' or press Ctrl+Space.", s.wake_word)
         popup.run()
     finally:
-        for name in ("detector", "hotkey"):
+        for name in ("assistant", "detector", "hotkey"):  # stop the interaction first, then its inputs
             try:
-                components[name].stop()
+                components[name].shutdown() if name == "assistant" else components[name].stop()
             except Exception:
                 pass
         if "speaker" in components:

@@ -171,3 +171,34 @@ def test_yes_no_parsing():
 def test_system_prompt_contains_safety_rules():
     for needle in ("never write terminal commands", "clarifying question", "never claim", "concise"):
         assert needle in SYSTEM_PROMPT.lower().replace("\n", " ") or needle in SYSTEM_PROMPT
+
+
+def test_reset_during_inflight_request_isolates_contexts_and_skips_tools():
+    import threading
+    entered, gate, lock = threading.Event(), threading.Event(), threading.Lock()
+    ran, counter = [], [0]
+
+    class Slow:
+        def __init__(self): self.chat = NS(completions=self)
+        def create(self, **kw):
+            with lock:
+                i = counter[0]; counter[0] += 1
+            if i == 0:
+                entered.set(); gate.wait(3)
+                return NS(choices=[NS(message=msg(calls=[call("open_website", {"url": "late.example"})]))])
+            return NS(choices=[NS(message=msg("Fresh answer."))])
+
+    reg = ToolRegistry()
+    reg.register(Tool("open_website", "Open", {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
+                      lambda url: ran.append(url) or "Opened."))
+    b = Brain("k", "m", reg, client=Slow(), sleep=lambda s: None)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=b("old question")))
+    t.start()
+    assert entered.wait(2)
+    b.reset()                                   # user pressed ESC; interaction ended
+    assert b("new question").text == "Fresh answer."
+    gate.set(); t.join(3)
+    assert out["r"].text == "" and ran == []    # the stale request executed nothing
+    assert [m["role"] for m in b._history] == ["user", "assistant"]   # and left the new context untouched
+    assert b._history[0]["content"] == "new question"

@@ -31,6 +31,9 @@ class FakeDetector:
 class FakeSpeaker:
     def __init__(self): self.said, self.stops = [], 0
     def speak_blocking(self, t, timeout=60): self.said.append(t)
+    def speak(self, t, on_done=None):
+        self.said.append(t)
+        if on_done: on_done(True)
     def stop(self): self.stops += 1
 
 
@@ -50,7 +53,7 @@ def _rig(stt=None, record=None, handler=None, ack="Yes, I'm listening.", on_exit
 
 def _run(a):
     assert a.activate()
-    assert _wait(lambda: not a._busy.locked())
+    assert _wait(lambda: not a.is_busy)
 
 
 def _wait(cond, t=3.0):
@@ -77,10 +80,10 @@ def test_repeated_activation_ignored_while_busy():
     assert _wait(lambda: State.LISTENING in p.states())
     assert not a.activate() and not a.activate()
     gate.set()
-    assert _wait(lambda: not a._busy.locked())
+    assert _wait(lambda: not a.is_busy)
     assert d.log == ["pause", "resume"]
     assert a.activate()  # works again afterwards
-    assert _wait(lambda: not a._busy.locked())
+    assert _wait(lambda: not a.is_busy)
 
 
 def test_silence_after_activation_speaks_error_and_returns_to_standby():
@@ -108,7 +111,7 @@ def test_escape_while_listening_aborts_without_speaking_result():
     assert a.activate()
     assert started.wait(2)
     a.cancel()
-    assert _wait(lambda: not a._busy.locked())
+    assert _wait(lambda: not a.is_busy)
     assert s.said == ["Yes, I'm listening."] and d.log == ["pause", "resume"]
     assert p.events[-1] == "hide"
 

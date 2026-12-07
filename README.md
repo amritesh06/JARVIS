@@ -1,6 +1,6 @@
 # JARVIS – Voice-Controlled Windows Desktop Assistant
 
-Status: **Phase 5 (desktop automation)** complete. Phase 6 is integration testing, Phase 7 packaging.
+Status: **Phase 6 (integration)** complete. Phase 7 is polish, README/troubleshooting and the PyInstaller build.
 
 ## Setup (Windows 10/11, Python 3.11/3.12)
 ```
@@ -47,3 +47,12 @@ Popup: `Esc` cancels, drag the title bar to move it, `x` closes.
 If `--wake-test` shows the mic level dropping to ~0 between words, your driver is applying a noise gate:
 turn off "Audio enhancements"/noise suppression for that microphone in Windows Sound settings,
 or try another entry for the same mic (different host API).
+
+## Reliability design (Phase 6)
+- One interaction at a time; extra wake words / Ctrl+Space presses are ignored while one is running.
+- ESC frees JARVIS immediately, even during a slow network call; a cancelled request can't run tools afterwards.
+- A watchdog abandons any interaction longer than 150 s (for example a hung audio driver), returns to standby,
+  restores wake-word listening and says "Sorry, that took too long."
+- A stalled microphone raises a spoken error instead of hanging.
+- Conversation context lives only for the current interaction and is discarded at the end.
+- `logs/jarvis.log` records per-stage timings (listen / stt / think / speak) but never what you said.

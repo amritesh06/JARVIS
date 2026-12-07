@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from utils.audio import SAMPLE_RATE, MicrophoneError, apply_gain, rms
+from utils.audio import (SAMPLE_RATE, MicrophoneError, QueueStream as _QueueStream, StreamStalled, StreamTimeout,
+                         apply_gain, rms)
 from utils.logger import get_logger
 
 log = get_logger("wake")
@@ -23,68 +24,9 @@ class WakeWordError(RuntimeError):
     """Message is safe to speak to the user."""
 
 
-class StreamTimeout(Exception):
-    """No audio frame arrived within the read timeout (used by the stall watchdog)."""
-
-
-class StreamStalled(RuntimeError):
-    """The microphone stream stopped delivering audio."""
-
-
 def sensitivity_to_threshold(sensitivity: float) -> float:
     """Higher sensitivity -> lower score threshold."""
     return min(0.95, max(0.1, 1.0 - float(sensitivity)))
-
-
-class _QueueStream:
-    """Callback-based mic stream whose read() times out instead of blocking forever."""
-
-    def __init__(self, device=None) -> None:
-        self._device = device
-        self._q: queue.Queue = queue.Queue(maxsize=100)
-        self._stream = None
-
-    def _callback(self, indata, frames, time_info, status) -> None:
-        try:
-            self._q.put_nowait(bytes(indata))
-        except queue.Full:
-            pass  # drop audio rather than block the audio thread
-
-    def __enter__(self):
-        try:
-            import sounddevice as sd
-        except (ImportError, OSError) as exc:
-            raise MicrophoneError("The audio library isn't available. Please run pip install sounddevice.") from exc
-        try:
-            self._stream = sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                                             blocksize=FRAME_SAMPLES, device=self._device,
-                                             callback=self._callback)
-            self._stream.start()
-        except Exception as exc:
-            self._close()
-            raise MicrophoneError("I couldn't access your microphone. Please check it is connected and allowed in Windows privacy settings.") from exc
-        return self
-
-    def read(self, n: int):
-        try:
-            return self._q.get(timeout=0.25), False
-        except queue.Empty:
-            raise StreamTimeout() from None
-
-    def _close(self) -> None:
-        st, self._stream = self._stream, None
-        if st is not None:
-            try:
-                st.abort()
-            except Exception:
-                pass
-            try:
-                st.close()
-            except Exception:
-                pass
-
-    def __exit__(self, *exc) -> None:
-        self._close()
 
 
 def _default_stream_factory():

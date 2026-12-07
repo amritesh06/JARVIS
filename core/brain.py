@@ -59,6 +59,21 @@ class BrainError(RuntimeError):
     """Message is safe to speak."""
 
 
+class _Context:
+    """Temporary state of ONE interaction. reset() swaps in a fresh one, so a late or
+    abandoned request keeps writing to its own (discarded) context, never the next one."""
+
+    def __init__(self) -> None:
+        self.history: list[dict] = []
+        self.pending: tuple[str, dict] | None = None
+
+    def trim(self, limit: int) -> None:
+        if len(self.history) > limit:
+            self.history = self.history[-limit:]
+        while self.history and self.history[0]["role"] != "user":
+            self.history.pop(0)
+
+
 class Brain:
     MAX_TOOL_CALLS = 3
     MAX_HISTORY = 12
@@ -69,40 +84,51 @@ class Brain:
         self.api_key, self.model, self.registry = api_key, model, registry
         self._client = client
         self._on_execute, self._retries, self._sleep = on_execute, retries, sleep
-        self._history: list[dict] = []
-        self._pending: tuple[str, dict] | None = None
+        self._ctx = _Context()
+
+    # convenient read access (tests / debugging)
+    @property
+    def _history(self) -> list[dict]:
+        return self._ctx.history
+
+    @property
+    def _pending(self):
+        return self._ctx.pending
 
     # ---- public API ----
     def __call__(self, text: str) -> Reply:
         return self.handle(text)
 
     def reset(self) -> None:
-        """Forget everything from this interaction."""
-        self._history = []
-        self._pending = None
+        """Forget everything from this interaction (non-blocking, safe while a request is in flight)."""
+        self._ctx = _Context()
 
     def handle(self, text: str) -> Reply:
-        if self._pending is not None:
-            reply = self._handle_confirmation(text)
+        ctx = self._ctx  # captured: everything below mutates only this interaction's context
+        if ctx.pending is not None:
+            reply = self._handle_confirmation(ctx, text)
             if reply is not None:
                 return reply
-        self._history.append({"role": "user", "content": text})
-        self._trim()
+        ctx.history.append({"role": "user", "content": text})
+        ctx.trim(self.MAX_HISTORY)
         try:
-            message = self._complete()
+            message = self._complete(ctx)
         except BrainError as exc:
-            self._history.pop()
+            ctx.history.pop()
             return Reply(str(exc))
+        if ctx is not self._ctx:  # interaction was cancelled/reset while we waited: do nothing
+            log.info("Dropping a reply for a cancelled interaction")
+            return Reply("")
         calls = list(getattr(message, "tool_calls", None) or [])
         if not calls:
             reply_text = (getattr(message, "content", "") or "").strip() or "I'm sorry, I didn't catch what you needed."
-            self._history.append({"role": "assistant", "content": reply_text})
+            ctx.history.append({"role": "assistant", "content": reply_text})
             return Reply(reply_text, expects_reply=reply_text.endswith("?"))
-        return self._run_calls(calls)
+        return self._run_calls(ctx, calls)
 
     # ---- tool execution ----
-    def _run_calls(self, calls: list) -> Reply:
-        self._history.append({"role": "assistant", "content": None, "tool_calls": [
+    def _run_calls(self, ctx: _Context, calls: list) -> Reply:
+        ctx.history.append({"role": "assistant", "content": None, "tool_calls": [
             {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments or "{}"}}
             for c in calls]})
         messages: list[str] = []
@@ -111,7 +137,10 @@ class Brain:
         for i, call in enumerate(calls):
             name = call.function.name
             if confirm_prompt is not None or i >= self.MAX_TOOL_CALLS:
-                self._tool_msg(call.id, "Skipped.")
+                self._tool_msg(ctx, call.id, "Skipped.")
+                continue
+            if ctx is not self._ctx:
+                self._tool_msg(ctx, call.id, "Cancelled.")
                 continue
             try:
                 args = json.loads(call.function.arguments or "{}")
@@ -121,28 +150,28 @@ class Brain:
                 self._announce(name)
                 result = self.registry.execute(name, args)
                 if result.needs_confirmation:
-                    self._pending = (name, args)
+                    ctx.pending = (name, args)
                     confirm_prompt = result.message
-                    self._tool_msg(call.id, "Waiting for the user to confirm. Nothing has been done yet.")
+                    self._tool_msg(ctx, call.id, "Waiting for the user to confirm. Nothing has been done yet.")
                     continue
             clarify = clarify or result.clarify
-            self._tool_msg(call.id, result.message)
+            self._tool_msg(ctx, call.id, result.message)
             messages.append(result.message)
         text = confirm_prompt or " ".join(messages) or "I'm sorry, I couldn't do that."
-        self._history.append({"role": "assistant", "content": text})
+        ctx.history.append({"role": "assistant", "content": text})
         return Reply(text, expects_reply=confirm_prompt is not None or clarify)
 
-    def _handle_confirmation(self, text: str) -> Reply | None:
-        name, args = self._pending
-        self._pending = None
-        if is_yes(text):
+    def _handle_confirmation(self, ctx: _Context, text: str) -> Reply | None:
+        name, args = ctx.pending
+        ctx.pending = None
+        if is_yes(text) and ctx is self._ctx:
             self._announce(name)
             result = self.registry.execute(name, args, confirmed=True)
-            self._history.append({"role": "assistant", "content": result.message})
+            ctx.history.append({"role": "assistant", "content": result.message})
             return Reply(result.message)
         if is_no(text):
             msg = "Understood. I've cancelled that."
-            self._history.append({"role": "assistant", "content": msg})
+            ctx.history.append({"role": "assistant", "content": msg})
             return Reply(msg)
         return None  # neither: treat as a fresh command; the pending action is dropped
 
@@ -155,14 +184,9 @@ class Brain:
         except Exception:
             log.exception("on_execute failed")
 
-    def _tool_msg(self, call_id: str, content: str) -> None:
-        self._history.append({"role": "tool", "tool_call_id": call_id, "content": content})
-
-    def _trim(self) -> None:
-        if len(self._history) > self.MAX_HISTORY:
-            self._history = self._history[-self.MAX_HISTORY:]
-        while self._history and self._history[0]["role"] != "user":
-            self._history.pop(0)
+    @staticmethod
+    def _tool_msg(ctx: _Context, call_id: str, content: str) -> None:
+        ctx.history.append({"role": "tool", "tool_call_id": call_id, "content": content})
 
     # ---- Groq ----
     def _get_client(self):
@@ -176,9 +200,9 @@ class Brain:
             self._client = Groq(api_key=self.api_key, timeout=20.0)
         return self._client
 
-    def _complete(self):
+    def _complete(self, ctx: _Context):
         client = self._get_client()
-        kwargs = dict(model=self.model, messages=[{"role": "system", "content": SYSTEM_PROMPT}] + self._history,
+        kwargs = dict(model=self.model, messages=[{"role": "system", "content": SYSTEM_PROMPT}] + list(ctx.history),
                       temperature=0.2, max_tokens=400)
         schemas = self.registry.schemas()
         if schemas:

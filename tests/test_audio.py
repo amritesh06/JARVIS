@@ -86,3 +86,52 @@ def test_apply_gain_scales_and_clips():
 def test_parse_device():
     assert a.parse_device(None) is None and a.parse_device("  ") is None
     assert a.parse_device("3") == 3 and a.parse_device("Microphone Array") == "Microphone Array"
+
+
+# ---- record_utterance with a fake stream (stall protection) ----
+import threading as _th
+import time as _time
+
+
+class _FakeStream:
+    def __init__(self, frames): self.frames = list(frames)
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def read(self, n):
+        if self.frames:
+            return self.frames.pop(0), False
+        _time.sleep(0.01)
+        raise a.StreamTimeout()
+
+
+def test_record_returns_audio_after_speech_then_silence():
+    frames = [_frame(100)] * 10 + [_frame(3000)] * 20 + [_frame(100)] * 40
+    levels = []
+    pcm = a.record_utterance(stream_factory=lambda: _FakeStream(frames), on_level=levels.append)
+    assert pcm and len(pcm) >= 20 * a.FRAME_SAMPLES * 2 and max(levels) > 0.2
+
+
+def test_record_no_speech_returns_none():
+    assert a.record_utterance(stream_factory=lambda: _FakeStream([_frame(100)] * 300)) is None
+
+
+def test_record_stalled_microphone_raises_instead_of_hanging():
+    t0 = _time.time()
+    try:
+        a.record_utterance(stream_factory=lambda: _FakeStream([]), stall_s=0.1)
+        assert False
+    except a.MicrophoneError as e:
+        assert "stopped responding" in str(e)
+    assert _time.time() - t0 < 2
+
+
+def test_record_cancel_and_open_failure():
+    ev = _th.Event(); ev.set()
+    assert a.record_utterance(cancel=ev, stream_factory=lambda: _FakeStream([_frame(3000)] * 5)) is None
+
+    def boom(): raise a.MicrophoneError("no mic")
+    try:
+        a.record_utterance(stream_factory=boom)
+        assert False
+    except a.MicrophoneError as e:
+        assert str(e) == "no mic"
